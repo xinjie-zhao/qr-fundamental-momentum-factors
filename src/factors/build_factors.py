@@ -57,3 +57,46 @@ def build_price_factors(prices: pd.DataFrame) -> pd.DataFrame:
     z_cols = [f"{c}_z" for c in factor_cols]
     df["composite_eq_z"] = df[z_cols].mean(axis=1)
     return df
+
+
+def merge_and_build_all_factors(
+    price_factors: pd.DataFrame,
+    aligned_fundamentals: pd.DataFrame,
+) -> pd.DataFrame:
+    """Merge PIT-aligned fundamentals with price factors and build quality + interaction signals."""
+    df = pd.merge(
+        price_factors,
+        aligned_fundamentals[["date", "ticker", "roe_raw", "roa_raw", "available_date"]],
+        on=["date", "ticker"],
+        how="inner",
+    ).sort_values(["ticker", "date"]).reset_index(drop=True)
+
+    # Quarter-over-quarter fundamental momentum (63 trading days ~ 1 quarter)
+    g = df.groupby("ticker", group_keys=False)
+    df["roe_chg_1q"] = df["roe_raw"] - g["roe_raw"].shift(63)
+    df["roa_chg_1q"] = df["roa_raw"] - g["roa_raw"].shift(63)
+
+    fund_cols = ["roe_raw", "roa_raw", "roe_chg_1q", "roa_chg_1q"]
+    for col in fund_cols:
+        df[f"{col}_z"] = (
+            df.groupby("date")[col]
+            .transform(lambda s: zscore_cross_section(winsorize_mad(s)))
+        )
+
+    # Interaction term: High Quality (ROE) x Price Momentum
+    df["qual_x_mom_z"] = df["roe_raw_z"] * df["mom_12m_skip_1m_z"]
+
+    all_z = [
+        "mom_12m_skip_1m_z",
+        "mom_6m_skip_1m_z",
+        "rev_1m_z",
+        "neg_vol_21d_z",
+        "vol_surge_21d_z",
+        "roe_raw_z",
+        "roa_raw_z",
+        "roe_chg_1q_z",
+        "roa_chg_1q_z",
+        "qual_x_mom_z",
+    ]
+    df["composite_multifactor_z"] = df[all_z].mean(axis=1)
+    return df
