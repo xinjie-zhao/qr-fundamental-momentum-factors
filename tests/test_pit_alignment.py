@@ -1,4 +1,4 @@
-﻿import pandas as pd
+import pandas as pd
 
 from src.data.pit_alignment import align_point_in_time
 

@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qr-fundamental-momentum-factors"
+version = "0.2.0"
+description = "Point-in-time fundamental x momentum multi-factor quantitative research framework using free public data"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

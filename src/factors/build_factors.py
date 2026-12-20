@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import numpy as np
 import pandas as pd
@@ -30,6 +30,7 @@ def build_price_factors(prices: pd.DataFrame) -> pd.DataFrame:
 
     g = df.groupby("ticker", group_keys=False)
     df["ret_1d"] = g["close"].pct_change()
+    df["fwd_ret_1d"] = g["close"].shift(-1) / df["close"] - 1.0
     df["fwd_ret_5d"] = g["close"].shift(-5) / df["close"] - 1.0
     df["fwd_ret_21d"] = g["close"].shift(-21) / df["close"] - 1.0
 
@@ -42,8 +43,9 @@ def build_price_factors(prices: pd.DataFrame) -> pd.DataFrame:
     df["vol_21d"] = g["ret_1d"].transform(lambda s: s.rolling(21, min_periods=15).std() * np.sqrt(252))
     df["neg_vol_21d"] = -df["vol_21d"]
     df["dollar_vol"] = df["close"] * df["volume"]
+    # Denominator excludes today so the signal does not contain itself.
     df["vol_surge_21d"] = df["dollar_vol"] / g["dollar_vol"].transform(
-        lambda s: s.rolling(21, min_periods=15).mean()
+        lambda s: s.shift(1).rolling(21, min_periods=15).mean()
     ) - 1.0
 
     factor_cols = ["mom_12m_skip_1m", "mom_6m_skip_1m", "rev_1m", "neg_vol_21d", "vol_surge_21d"]
@@ -83,8 +85,12 @@ def merge_and_build_all_factors(
             .transform(lambda s: zscore_cross_section(winsorize_mad(s)))
         )
 
-    # Interaction term: High Quality (ROE) x Price Momentum
-    df["qual_x_mom_z"] = df["roe_raw_z"] * df["mom_12m_skip_1m_z"]
+    # Interaction term: High Quality (ROE) x Price Momentum, re-standardized
+    # cross-sectionally so it is on the same scale as the other factors.
+    df["qual_x_mom_raw"] = df["roe_raw_z"] * df["mom_12m_skip_1m_z"]
+    df["qual_x_mom_z"] = df.groupby("date")["qual_x_mom_raw"].transform(
+        lambda s: zscore_cross_section(winsorize_mad(s))
+    )
 
     all_z = [
         "mom_12m_skip_1m_z",

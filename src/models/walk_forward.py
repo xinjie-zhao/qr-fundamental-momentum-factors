@@ -1,11 +1,12 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from scipy.stats import spearmanr
 from sklearn.linear_model import Ridge
 import xgboost as xgb
 import shap
+
+from src.factors.diagnostics import daily_rank_ic, newey_west_tstat
 
 FEATURE_COLS = [
     "mom_12m_skip_1m_z",
@@ -31,6 +32,12 @@ def run_walk_forward_models(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Purged walk-forward evaluation comparing Equal-Weight, Ridge, and XGBoost."""
     clean = df.dropna(subset=feature_cols + [target_col]).copy()
+    # Rank-transform the label cross-sectionally each date: raw 21-day
+    # returns are dominated by a few extreme names, which is exactly what
+    # a cross-sectional stock-selection model should not chase.
+    clean["target_rank"] = (
+        clean.groupby("date")[target_col].rank(pct=True) - 0.5
+    )
     dates = sorted(clean["date"].unique())
 
     preds_list: list[pd.DataFrame] = []
@@ -45,7 +52,7 @@ def run_walk_forward_models(
         train_df = clean[clean["date"].isin(train_dates)]
         test_df = clean[clean["date"].isin(test_dates)].copy()
 
-        X_train, y_train = train_df[feature_cols], train_df[target_col]
+        X_train, y_train = train_df[feature_cols], train_df["target_rank"]
         X_test = test_df[feature_cols]
 
         ridge = Ridge(alpha=10.0)
@@ -70,7 +77,7 @@ def run_walk_forward_models(
         shap_rows.append(np.abs(shap_vals).mean(axis=0))
 
         preds_list.append(
-            test_df[["date", "ticker", target_col, "composite_multifactor_z", "pred_ridge", "pred_xgb"]]
+            test_df[["date", "ticker", target_col, "fwd_ret_1d", "composite_multifactor_z", "pred_ridge", "pred_xgb"]]
         )
         idx += test_days
 
@@ -85,24 +92,21 @@ def run_walk_forward_models(
 
 
 def evaluate_oos_predictions(oos_preds: pd.DataFrame, target_col: str = "fwd_ret_21d") -> pd.DataFrame:
-    """Compute out-of-sample Rank IC and ICIR across candidate signal models."""
+    """OOS Rank IC summary per model with Newey-West HAC t-statistics.
+
+    ``ic_hit_rate`` is the share of OOS dates with Rank IC > 0.
+    """
     rows = []
     for col in ["composite_multifactor_z", "pred_ridge", "pred_xgb"]:
-        ics = []
-        for _, grp in oos_preds.groupby("date"):
-            if len(grp) < 5 or grp[col].nunique() < 2:
-                continue
-            ic, _ = spearmanr(grp[col], grp[target_col])
-            if np.isfinite(ic):
-                ics.append(float(ic))
-        s = pd.Series(ics)
+        s = daily_rank_ic(oos_preds, col, target_col)
         rows.append(
             {
                 "model": col,
                 "oos_dates": len(s),
                 "oos_mean_ic": round(float(s.mean()), 4),
                 "oos_icir": round(float(s.mean() / s.std(ddof=1)), 4),
-                "hit_rate": round(float((s > 0).mean()), 4),
+                "t_stat_hac": round(newey_west_tstat(s, lags=20), 2),
+                "ic_hit_rate": round(float((s > 0).mean()), 4),
             }
         )
     return pd.DataFrame(rows)

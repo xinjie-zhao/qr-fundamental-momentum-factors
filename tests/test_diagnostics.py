@@ -1,4 +1,4 @@
-﻿import numpy as np
+import numpy as np
 import pandas as pd
 
 from src.factors.diagnostics import compute_rank_ic_summary, orthogonalize_cross_section

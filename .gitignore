@@ -223,9 +223,13 @@ __marimo__/
 .streamlit/secrets.toml
 
 # Local data & cache
-data/
+/data/
 *.parquet
 *.duckdb
 *.sqlite
 *.db
 .env
+
+# Local virtualenv / scratch
+.venv/
+.tmp/

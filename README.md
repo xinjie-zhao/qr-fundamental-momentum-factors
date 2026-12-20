@@ -1,33 +1,50 @@
 # qr-fundamental-momentum-factors
 
-End-to-end **Fundamental x Momentum Multi-Factor Quantitative Research Framework** built with Python and **100% free public data** (`yfinance` + SEC EDGAR CompanyFacts XBRL API), engineered for Quantitative Research (QR) workflows.
+End-to-end **fundamental x momentum multi-factor quantitative research** framework in Python, built only on free public data (`yfinance` adjusted prices + SEC EDGAR CompanyFacts XBRL API).
 
-## Key Engineering & QR Discipline
-- **Point-in-Time (PIT) Alignment & Leak Tests**: Aligns quarterly/annual SEC 10-Q/10-K records strictly after `filing_date + lag` using `merge_asof`, with automated `pytest` look-ahead assertions.
-- **Cross-Sectional Factor Hygiene**: MAD winsorization, cross-sectional z-scoring, sequential OLS orthogonalization, and Fama-MacBeth regressions.
-- **Purged Walk-Forward Evaluation**: Train/test splits with a 21-trading-day embargo to prevent forward-return label leakage, comparing Equal-Weight, Ridge, and XGBoost + SHAP attribution.
-- **Cost-Aware Backtesting**: Dollar-neutral long-short simulation incorporating daily turnover and 10 bps transaction costs.
+## Design choices that matter
 
-## Snapshot OOS Signal & Portfolio Performance (2022-2026, 630 OOS Dates, 10 bps Cost)
-| Signal Model | OOS Rank IC | OOS ICIR | Hit Rate | Gross Sharpe | Net Sharpe | Net Ann. Return | Net Max DD | Avg Daily Turnover |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| Equal-Weight Composite | -0.0093 | -0.0266 | 51.11% | 0.519 | -2.905 | -6.71% | -20.04% | 32.28% |
-| XGBoost Regressor | 0.0294 | 0.0823 | 50.95% | 1.650 | -1.025 | -2.66% | -18.49% | 27.51% |
-| **Ridge Regressor (Baseline)** | **0.0571** | **0.1743** | **56.35%** | **3.972** | **1.255** | **2.92%** | **-10.25%** | **24.34%** |
+- **Point-in-time fundamentals, no look-ahead**: SEC filings enter the panel only from the first business day after `filing_date`; TTM net income is reconstructed as `latest fiscal-year NI + latest YTD NI - prior-year YTD NI`, only first-filed values are kept (restatements never rewrite history), and `roe_raw = TTM NI / latest equity`, `roa_raw = TTM NI / latest assets` (ROE is NaN for non-positive book equity). Automated tests assert `available_date <= date` for every row.
+- **Factor hygiene**: 10 factors (12m/6m momentum skipping the latest month, 1m reversal, low volatility, dollar-volume surge, ROE, ROA, ROE/ROA change, quality x momentum interaction), each MAD-winsorized and cross-sectionally z-scored.
+- **Purged walk-forward evaluation**: 252-trading-day rolling training windows, 21-day embargo (the label horizon, so training labels never overlap the test window), 63-day test blocks; Equal-Weight composite vs Ridge vs XGBoost (+ SHAP attribution) predicting 21-day forward returns.
+- **Honest backtest settlement**: signals formed at close *t* earn the realized next-day return; the book holds 21 overlapping daily cohorts (quintile long/short, dollar-neutral, gross exposure 1.0) so turnover matches the 21-day signal horizon, and costs are charged on actual weight changes. No overlapping-return smoothing. Model labels are cross-sectional ranks of 21-day forward returns, so extreme names cannot dominate training.
+- **HAC inference**: Rank IC and Fama-MacBeth t-statistics use Newey-West standard errors (20 lags), because daily ICs against 21-day labels overlap heavily.
 
-*Takeaway*: In a low-SNR equity cross-section with a compact universe, regularized linear modeling (`Ridge`) achieves the highest out-of-sample Rank IC and preserves positive net Sharpe after accounting for daily turnover and 10 bps transaction costs, while SHAP highlights `roa_raw_z` and `qual_x_mom_z` as top feature contributors.
+## Out-of-sample results (2021-02-02 to 2026-08-10, 1386 OOS dates, 79-stock universe, 10 bps cost)
+
+| Signal model | OOS Rank IC | ICIR | HAC t | IC hit rate | Gross Sharpe | Net Sharpe | Net ann. return | Net max DD | Avg daily turnover |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Equal-Weight Composite | -0.0102 | -0.0507 | -0.54 | 48.92% | -0.316 | -0.462 | -3.78% | -22.84% | 4.46% |
+| **XGBoost Regressor** | **0.0030** | **0.0150** | **0.16** | **51.23%** | **0.120** | **0.002** | **-0.48%** | **-22.70%** | **4.66%** |
+| Ridge Regressor | -0.0124 | -0.0577 | -0.64 | 47.84% | -0.083 | -0.187 | -2.71% | -26.07% | 4.68% |
+
+**Finding:** the best OOS Rank IC (XGBoost Regressor, 0.0030, HAC t = 0.16) is not statistically distinguishable from zero in this universe/period, and no model earns a positive net Sharpe at 10 bps. Full-sample factor ICs range from `neg_vol_21d_z` (-0.0526, HAC t = -2.50) to `roe_chg_1q_z` (0.0165, HAC t = 1.58): the textbook low-volatility tilt was a headwind among large caps in this window, which drags the equal-weight composite. Reporting the null result, rather than tuning signs or hyperparameters on the OOS window, is the point of the exercise.
+
+*IC hit rate* is the share of OOS dates with Rank IC > 0, not a trade win rate. Ridge net Sharpe under cost sensitivity: 0 bps: -0.083, 5 bps: -0.135, 10 bps: -0.187, 20 bps: -0.292. SHAP ranks `neg_vol_21d_z`, `roa_raw_z` as the largest XGBoost contributors. Full machine-readable results (factor ICs, Fama-MacBeth, cost sensitivity) are in `reports/metrics.json`, regenerated by the pipeline; this README is generated from that file.
+
+## Universe and data
+
+Fixed universe of 79 large, liquid, non-financial U.S. companies (financials/utilities/REITs excluded because ROE/ROA are not comparable there), listed in `src/data/universe.py`. Prices are split/dividend-adjusted closes from 2019-01-01 (warm-up for 12m momentum + first training window) to 2026-12-01 (exclusive).
 
 ## Figures
-![OOS Equity Curve](reports/figures/oos_equity_curve.png)
-![SHAP Importance](reports/figures/shap_importance.png)
 
-## Quick Start
+![OOS equity curve](reports/figures/oos_equity_curve.png)
+![Factor Rank IC](reports/figures/factor_ic.png)
+![SHAP importance](reports/figures/shap_importance.png)
+
+## Quick start
+
 ```bash
 python -m pip install -r requirements.txt
 python -m pytest -q
-python -m src.backtest.generate_report
+python -m src.backtest.generate_report   # downloads + caches data, writes reports/metrics.json
+python scripts/update_readme.py          # regenerates this README from metrics.json
 ```
 
-## Limitations & Next Steps
-- Expand beyond the initial 10-ticker universe and incorporate survivorship-bias-free constituent history alongside liquidity and short-borrow constraints.
-- Add Newey-West heteroskedasticity- and autocorrelation-consistent (HAC) standard errors and explicit sector-neutral portfolio weights.
+SEC fair-access policy asks for a descriptive User-Agent; set `SEC_USER_AGENT` to your own name/contact before bulk downloads. Raw downloads cache under `data/cache/` (git-ignored); delete it to refresh.
+
+## Limitations & next steps
+
+- The fixed universe is **not** a point-in-time index constituent history, so survivorship/selection bias remains; the natural upgrade is a survivorship-bias-free constituent panel with liquidity and short-borrow constraints.
+- No sector/beta neutralization yet, and transaction costs are a flat bps-on-turnover model (no spread/impact curve); cost sensitivity is reported above.
+- Hyperparameters (Ridge alpha, XGBoost depth/trees) are fixed a priori rather than tuned per fold, to avoid meta-overfitting on the OOS window.

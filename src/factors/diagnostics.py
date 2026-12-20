@@ -1,4 +1,12 @@
-﻿from __future__ import annotations
+"""Cross-sectional factor diagnostics with HAC (Newey-West) inference.
+
+Daily Rank ICs computed against 21-trading-day forward returns overlap
+heavily, so plain i.i.d. t-statistics massively overstate significance.
+All t-statistics here use a Newey-West long-run variance with a Bartlett
+kernel and ``lags`` at least the label horizon.
+"""
+
+from __future__ import annotations
 
 import numpy as np
 import pandas as pd
@@ -6,37 +14,68 @@ from scipy.stats import spearmanr
 import statsmodels.api as sm
 
 
+def newey_west_tstat(series: pd.Series | np.ndarray, lags: int = 20) -> float:
+    """t-statistic for the mean of ``series`` with Newey-West HAC variance."""
+    x = np.asarray(series, dtype=float)
+    x = x[np.isfinite(x)]
+    n = len(x)
+    if n < 3:
+        return float("nan")
+    demeaned = x - x.mean()
+    long_run_var = float(demeaned @ demeaned) / n
+    for lag in range(1, min(lags, n - 1) + 1):
+        weight = 1.0 - lag / (lags + 1.0)
+        autocov = float(demeaned[lag:] @ demeaned[:-lag]) / n
+        long_run_var += 2.0 * weight * autocov
+    if long_run_var <= 0:
+        return float("nan")
+    return float(x.mean() / np.sqrt(long_run_var / n))
+
+
+def daily_rank_ic(
+    df: pd.DataFrame,
+    signal_col: str,
+    target_col: str = "fwd_ret_21d",
+    date_col: str = "date",
+    min_names: int = 10,
+) -> pd.Series:
+    """Daily cross-sectional Spearman Rank IC series for one signal."""
+    ics: dict[pd.Timestamp, float] = {}
+    for dt, grp in df.groupby(date_col):
+        sub = grp[[signal_col, target_col]].dropna()
+        if len(sub) < min_names or sub[signal_col].nunique() < 2 or sub[target_col].nunique() < 2:
+            continue
+        ic, _ = spearmanr(sub[signal_col], sub[target_col])
+        if np.isfinite(ic):
+            ics[dt] = float(ic)
+    return pd.Series(ics, dtype=float).sort_index()
+
+
 def compute_rank_ic_summary(
     df: pd.DataFrame,
     factor_cols: list[str],
     target_col: str = "fwd_ret_21d",
     date_col: str = "date",
+    hac_lags: int = 20,
 ) -> pd.DataFrame:
-    """Compute daily cross-sectional Spearman Rank IC, ICIR, and t-stats."""
+    """Mean Rank IC, ICIR, HAC t-stat, and IC hit rate per factor.
+
+    ``hit_rate`` is the share of dates with IC > 0, not a trade win rate.
+    """
     rows: list[dict[str, float | str]] = []
     for col in factor_cols:
-        ics: list[float] = []
-        for _, grp in df.groupby(date_col):
-            sub = grp[[col, target_col]].dropna()
-            if len(sub) < 5 or sub[col].nunique() < 2 or sub[target_col].nunique() < 2:
-                continue
-            ic, _ = spearmanr(sub[col], sub[target_col])
-            if np.isfinite(ic):
-                ics.append(float(ic))
-        s = pd.Series(ics, dtype=float)
+        s = daily_rank_ic(df, col, target_col, date_col)
         n = len(s)
         mean_ic = float(s.mean()) if n else np.nan
         std_ic = float(s.std(ddof=1)) if n > 1 else np.nan
-        icir = mean_ic / std_ic if (n > 1 and std_ic and std_ic > 0) else np.nan
-        t_stat = mean_ic / (std_ic / np.sqrt(n)) if (n > 1 and std_ic and std_ic > 0) else np.nan
         rows.append(
             {
                 "factor": col,
                 "n_dates": n,
                 "mean_ic": mean_ic,
                 "std_ic": std_ic,
-                "icir": icir,
-                "t_stat": t_stat,
+                "icir": mean_ic / std_ic if (n > 1 and std_ic and std_ic > 0) else np.nan,
+                "t_stat_hac": newey_west_tstat(s, lags=hac_lags),
                 "hit_rate": float((s > 0).mean()) if n else np.nan,
             }
         )
@@ -72,8 +111,9 @@ def fama_macbeth_summary(
     factor_cols: list[str],
     target_col: str = "fwd_ret_21d",
     date_col: str = "date",
+    hac_lags: int = 20,
 ) -> pd.DataFrame:
-    """Two-step Fama-MacBeth cross-sectional regressions with Newey-West-style t-stats."""
+    """Two-step Fama-MacBeth regressions with Newey-West HAC t-statistics."""
     betas: list[dict[str, float]] = []
     for dt, grp in df.groupby(date_col):
         sub = grp[factor_cols + [target_col]].dropna()
@@ -89,16 +129,12 @@ def fama_macbeth_summary(
     summary_rows: list[dict[str, float | str]] = []
     for col in factor_cols:
         s = beta_df[col].dropna()
-        n = len(s)
-        mean_b = float(s.mean()) if n else np.nan
-        std_b = float(s.std(ddof=1)) if n > 1 else np.nan
-        t_stat = mean_b / (std_b / np.sqrt(n)) if (n > 1 and std_b and std_b > 0) else np.nan
         summary_rows.append(
             {
                 "factor": col,
-                "n_periods": n,
-                "mean_lambda": mean_b,
-                "t_stat": t_stat,
+                "n_periods": len(s),
+                "mean_lambda": float(s.mean()) if len(s) else np.nan,
+                "t_stat_hac": newey_west_tstat(s, lags=hac_lags),
             }
         )
     return pd.DataFrame(summary_rows)
